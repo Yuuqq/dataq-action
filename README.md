@@ -50,6 +50,20 @@ That's it. On every PR that touches a data file, you'll get a sticky comment lik
 | `fail-on-patches` | `false` | Exit non-zero if any auto-applicable patches found (turns this into a CI gate). |
 | `comment` | `true` | Post the report as a PR comment. Set `false` for fail-only mode. |
 | `dataq-version` | _(empty — latest)_ | pip version spec, e.g. `==0.5.0`. |
+| `source` | _(empty — install from PyPI)_ | Override install source. Use `"git"` to bootstrap from the main repo before PyPI publish, or pass any pip spec (URL, local path, fork). |
+
+## Before PyPI publish
+
+`dataq-cli` is not on PyPI yet. To use this action today, set `source: git` to install
+straight from the main repo:
+
+```yaml
+- uses: Yuuqq/dataq-action@v1
+  with:
+    source: git
+```
+
+Once `pip install dataq-cli` works on PyPI, drop the `source` input.
 
 ## Outputs
 
