@@ -1,0 +1,106 @@
+name: 'dataq — CSV linter'
+description: 'Scan CSV/Parquet files in a PR and comment data-quality changes (powered by dataq-cli).'
+author: 'Yuuqq'
+branding:
+  icon: 'check-circle'
+  color: 'blue'
+
+inputs:
+  paths:
+    description: 'Glob(s) of data files to scan, comma-separated. Default: all *.csv files changed in this PR.'
+    required: false
+    default: ''
+  min-confidence:
+    description: 'Minimum patch confidence to surface in the comment (0..1).'
+    required: false
+    default: '0.95'
+  fail-on-patches:
+    description: 'Exit non-zero if any auto-applicable patches were found (turns dataq into a CI gate).'
+    required: false
+    default: 'false'
+  comment:
+    description: 'Whether to post a PR comment with the findings. Set false for fail-only mode.'
+    required: false
+    default: 'true'
+  dataq-version:
+    description: 'pip spec for dataq-cli (e.g. "==0.5.0" or "" for latest).'
+    required: false
+    default: ''
+
+outputs:
+  patch-count:
+    description: 'Total number of patch suggestions produced across all scanned files.'
+    value: ${{ steps.scan.outputs.patch_count }}
+  auto-applicable-count:
+    description: 'Number of patches at or above min-confidence.'
+    value: ${{ steps.scan.outputs.auto_count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install dataq-cli
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.dataq-version }}" ]; then
+          pip install "dataq-cli${{ inputs.dataq-version }}"
+        else
+          pip install dataq-cli
+        fi
+
+    - name: Discover and scan files
+      id: scan
+      shell: bash
+      env:
+        DATAQ_PATHS: ${{ inputs.paths }}
+        DATAQ_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        GITHUB_BASE_REF: ${{ github.base_ref }}
+      run: |
+        python ${{ github.action_path }}/scripts/run_scan.py
+
+    - name: Post comment
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
+      uses: actions/github-script@v7
+      env:
+        DATAQ_REPORT_PATH: ${{ steps.scan.outputs.report_path }}
+      with:
+        script: |
+          const fs = require('fs');
+          const path = process.env.DATAQ_REPORT_PATH;
+          if (!path || !fs.existsSync(path)) {
+            core.info('no dataq report to post');
+            return;
+          }
+          const body = fs.readFileSync(path, 'utf8');
+          const { data: comments } = await github.rest.issues.listComments({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.payload.pull_request.number,
+          });
+          const marker = '<!-- dataq-action -->';
+          const existing = comments.find(c => c.body && c.body.includes(marker));
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              comment_id: existing.id, body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number, body,
+            });
+          }
+
+    - name: Fail on patches (optional gate)
+      if: ${{ inputs.fail-on-patches == 'true' }}
+      shell: bash
+      run: |
+        AUTO=${{ steps.scan.outputs.auto_count }}
+        if [ "$AUTO" -gt 0 ]; then
+          echo "::error::dataq found $AUTO auto-applicable patch(es). Failing as requested."
+          exit 1
+        fi
