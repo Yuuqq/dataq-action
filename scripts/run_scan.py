@@ -37,15 +37,20 @@ def _git_changed_files(base: str) -> List[Path]:
     try:
         subprocess.run(
             ["git", "fetch", "--depth=1", "origin", base],
-            check=False, capture_output=True,
+            check=True, capture_output=True, text=True,
         )
         out = subprocess.run(
             ["git", "diff", "--name-only", "--diff-filter=ACM", f"origin/{base}...HEAD"],
             check=True, capture_output=True, text=True,
         )
+    except subprocess.CalledProcessError as exc:
+        print(f"::error::git command failed: {exc}", file=sys.stderr)
+        if hasattr(exc, "stderr") and exc.stderr:
+            print(exc.stderr.strip(), file=sys.stderr)
+        sys.exit(1)
     except Exception as exc:
-        print(f"::warning::could not enumerate changed files: {exc}", file=sys.stderr)
-        return []
+        print(f"::error::could not enumerate changed files: {exc}", file=sys.stderr)
+        sys.exit(1)
     files: List[Path] = []
     for line in out.stdout.splitlines():
         p = Path(line.strip())
@@ -60,17 +65,18 @@ def _scan_one(path: Path) -> Tuple[Path, dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     patches_json = out_dir / "patches.json"
     cmd = [
-        "dataq", "scan", str(path),
+        "dataq", "scan", f"./{path}",
         "--no-engine", "--no-open",
         "--reports-dir", str(out_dir),
         "--patches-json", str(patches_json),
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
-        print(f"::warning::dataq scan failed on {path}: {res.stderr.strip()[:300]}", file=sys.stderr)
-        return path, {"version": 1, "count": 0, "patches": []}
+        print(f"::error::dataq scan failed on {path}: {res.stderr.strip()[:300]}", file=sys.stderr)
+        sys.exit(1)
     if not patches_json.exists():
-        return path, {"version": 1, "count": 0, "patches": []}
+        print(f"::error::dataq scan completed but no patches.json generated for {path}", file=sys.stderr)
+        sys.exit(1)
     return path, json.loads(patches_json.read_text(encoding="utf-8"))
 
 
@@ -106,9 +112,10 @@ def _format_report(results: List[Tuple[Path, dict]], min_conf: float) -> str:
         lines.append("| conf | kind | column | rationale |")
         lines.append("|---|---|---|---|")
         for p in patches[:15]:  # cap per-file rows for readability
-            col = p["column"] or "*"
-            rat = p["rationale"].replace("|", "\\|")
-            lines.append(f"| {p['confidence']:.2f} | `{p['kind']}` | `{col}` | {rat} |")
+            col = str(p["column"] or "*").replace("`", "").replace("\n", " ").replace("|", "\\|")
+            kind = str(p["kind"]).replace("`", "").replace("\n", " ").replace("|", "\\|")
+            rat = str(p["rationale"]).replace("\n", " ").replace("|", "\\|")
+            lines.append(f"| {p['confidence']:.2f} | `{kind}` | `{col}` | {rat} |")
         if len(patches) > 15:
             lines.append(f"| … | _and {len(patches) - 15} more_ |  |  |")
         lines.append("")
@@ -138,7 +145,7 @@ def _write_outputs(report_path: Path, total: int, auto: int) -> None:
 
 def main() -> int:
     paths_spec = os.environ.get("DATAQ_PATHS", "")
-    base_ref = os.environ.get("GITHUB_BASE_REF", "main")
+    base_ref = os.environ.get("GITHUB_BASE_REF") or "main"
     min_conf = float(os.environ.get("DATAQ_MIN_CONFIDENCE", "0.95"))
 
     if paths_spec:
