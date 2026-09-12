@@ -78,6 +78,15 @@ Once `pip install dataq-cli` works on PyPI, drop the `source` input.
 
 **Gate mode** — set `fail-on-patches: true`. The PR check fails until all auto-applicable patches are applied. Best for projects that ship CSV fixtures as part of the codebase.
 
+## Development / Tests
+
+To run the test suite locally, install the test dependencies and run `pytest`:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests/ -q
+```
+
 ## License
 
 MIT
